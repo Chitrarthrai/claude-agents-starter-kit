@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Free checks: these run on your computer and use no Claude tokens.
 # Usage: bash scripts/check.sh [quick|full]     Settings: scripts/check.conf
-# Installs nothing. PASS = ran and fine, FAIL = fix it, WARN = look at it, SKIP = NOT checked.
+# Installs nothing. PASS = ran and fine, FAIL = fix it, WARN = look at it, SKIP = NOT checked,
+# ACCEPTED = a dependency risk you accepted in scripts/accepted-risks.conf.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 mode="${1:-quick}"
 case "$mode" in quick|full) ;; *) echo "Usage: bash scripts/check.sh [quick|full]"; exit 2;; esac
 
-IGNORE=""; JOBS=4; NO_BUILD_OUTPUT=""; EXTRA_QUICK=""; EXTRA_FULL=""
+IGNORE=""; JOBS=4; NO_BUILD_OUTPUT=""; EXTRA_QUICK=""; EXTRA_FULL=""; ANDROID_BUILD=""; ANDROID_LINT="on"
 [ -f scripts/check.conf ] && . scripts/check.conf
 case "$JOBS" in ''|*[!0-9]*|0) JOBS=1;; esac
+case "$ANDROID_LINT" in on|off) ;; "") ANDROID_LINT=on;; *) echo "ANDROID_LINT in scripts/check.conf must be on or off"; exit 2;; esac
 
-root="$PWD"; out="$root/reports/check"; tmp="$out/results"; run="$(date +%s)-$$"
+root="$PWD"; out="$root/reports/check"; tmp="$out/results"; run="$(date +%s)-$$"; risks="$root/scripts/accepted-risks.conf"
 mkdir -p "$tmp"
 trap 'kill $(jobs -p) 2>/dev/null; echo "Stopped."; exit 130' INT TERM
 n=0
@@ -29,17 +31,19 @@ one() { # result file, label, folder, command...
 }
 check() { slot; next; one "$res" "$@" & }
 
-build() { # label, folder, file pattern ("" = any), command...
-  local label="$1" dir="$2" pattern="$3" made mark="$tmp/build-started"; shift 3
+build() { # label, folder, "android" or "" (any new file counts), command...
+  local label="$1" dir="$2" type="$3" look="$2" made mark="$tmp/build-started"; shift 3
   next; touch "$mark"; sleep 1
   export TURBO_FORCE=true NX_SKIP_NX_CACHE=true
   one "$res" "$label" "$dir" "$@"
   grep -q '^PASS' "$res" || return
   case " $NO_BUILD_OUTPUT " in *" ${dir#./} "*) return;; esac
-  made="$(find "$dir" \( -name node_modules -o -name .git -o -name reports -o -name cache -o -name .cache -o -name .turbo -o -name .vite -o -name .gradle \) -prune \
-    -o -type f -size +0 -name "${pattern:-*}" ! -name '*.log' ! -name '*.tsbuildinfo' -newer "$mark" -print 2>/dev/null | head -n 1)"
+  # A Flutter build puts its packages beside the android folder, so look in the whole project.
+  if [ "$type" = android ]; then look=.; set -- \( -name '*.apk' -o -name '*.aab' \); else set -- -name '*'; fi
+  made="$(find "$look" \( -name node_modules -o -name .git -o -name reports -o -name cache -o -name .cache -o -name .turbo -o -name .vite -o -name .gradle \) -prune \
+    -o -type f -size +0 "$@" ! -name '*.log' ! -name '*.tsbuildinfo' -newer "$mark" -print 2>/dev/null | head -n 1)"
   if [ -n "$made" ]; then echo "PASS $label (made ${made#./})" > "$res"
-  else echo "FAIL $label: the build said it worked but created no new ${pattern:-file}. If that is expected, add the folder to NO_BUILD_OUTPUT in scripts/check.conf" > "$res"; fi
+  else echo "FAIL $label: the build said it worked but created no new $([ "$type" = android ] && echo "APK or AAB" || echo file). If that is expected, add the folder to NO_BUILD_OUTPUT in scripts/check.conf" > "$res"; fi
 }
 
 dependencies() { # result file, label, folder, package manager
@@ -49,11 +53,9 @@ dependencies() { # result file, label, folder, package manager
     pnpm) (cd "$dir" && pnpm audit --prod --json > "$a" 2>/dev/null; cd "$root/$dir" && pnpm audit --json > "$b" 2>/dev/null);;
     *) echo "SKIP $label-dependencies: the automatic check supports npm and pnpm; run your $pm audit command" > "$res"; return;;
   esac < /dev/null
-  if ! lines="$(node "$root/scripts/check-helper.mjs" audit "$a" "$b")"; then
+  if ! lines="$(node "$root/scripts/check-helper.mjs" audit "$a" "$b" "$risks" "$label")"; then
     echo "SKIP $label-dependencies: could not get the vulnerability list (offline?)" > "$res"; return; fi
-  echo "$lines" | { IFS='|' read -r s1 l1; IFS='|' read -r s2 l2
-    echo "$s1 $label-dependencies that reach users${l1:+: $l1}"
-    echo "$s2 $label-dependencies, tools only${l2:+: $l2}"; } > "$res"
+  echo "$lines" > "$res"
 }
 
 scan() { # result file, label, exit code that means "problem found", command...
@@ -118,6 +120,9 @@ done 3< <(find_projects pubspec.yaml)
 run_extra "$EXTRA_QUICK"
 [ "$mode" = full ] && run_extra "$EXTRA_FULL"
 
+if [ "$mode" = full ] && has node; then
+  while IFS= read -r l <&3; do note WARN accepted-risks "ignored $l"; done 3< <(node scripts/check-helper.mjs risks "$risks")
+fi
 if [ "$mode" = full ]; then
   if ! has gitleaks; then note SKIP secrets "gitleaks is not installed (see README-START-HERE.md)"
   elif git rev-parse HEAD >/dev/null 2>&1; then
@@ -140,11 +145,16 @@ if [ "$mode" = full ]; then
     if has "$b"; then build "$label" "$a" "" "$b" run "$c"; else note SKIP "$label" "$b is not installed"; fi
   done 3< "$plan"
   while IFS= read -r d <&3; do
-    l="$(name_of "$d")"; next; one "$res" "$l-gradle-lint" "$d" bash ./gradlew lint --console=plain
+    l="$(name_of "$d")"
+    if [ "$ANDROID_LINT" = on ]; then next; one "$res" "$l-gradle-lint" "$d" bash ./gradlew lint --console=plain
+    else note SKIP "$l-gradle-lint" "turned off in scripts/check.conf"; fi
+    if [ "$ANDROID_BUILD" = off ]; then note SKIP "$l-android-build" "turned off in scripts/check.conf"; continue; fi
     # Move old packages aside, so an old one can never pass as new.
     old="$root/reports/previous-android/$l"
-    find "$d" -path '*/build/outputs/*' -type f \( -name '*.apk' -o -name '*.aab' \) 2>/dev/null | grep -i release | while IFS= read -r f; do mkdir -p "$old" && mv -f "$f" "$old/"; done
-    build "$l-gradle-release" "$d" "*.apk" bash ./gradlew assembleRelease --console=plain
+    find "$d" -path '*/build/outputs/*' -type f \( -name '*.apk' -o -name '*.aab' \) 2>/dev/null | { if [ -n "$ANDROID_BUILD" ]; then cat; else grep -i release; fi; } | while IFS= read -r f; do mkdir -p "$old" && mv -f "$f" "$old/"; done
+    # "bash ./gradlew" also works when gradlew has lost its run permission, as it often does on Windows.
+    if [ -n "$ANDROID_BUILD" ]; then build "$l-android-build" "$d" android bash -c "${ANDROID_BUILD/#.\/gradlew/bash ./gradlew}"
+    else build "$l-android-build" "$d" android bash ./gradlew assembleRelease --console=plain; fi
   done 3< <(find_projects gradlew)
 else
   while IFS= read -r d <&3; do note SKIP "$(name_of "$d")-gradle" "runs in full mode"; done 3< <(find_projects gradlew)
@@ -158,8 +168,8 @@ count() { grep -c "^$1 " "$all"; }
 {
   echo "Checks ($mode) $(date '+%F %H:%M') at $commit"
   [ -n "$IGNORE" ] && echo "Left out: $IGNORE (still scanned for secrets)"
-  for s in FAIL WARN SKIP PASS NOTE; do awk -v s="$s" '/^(FAIL|WARN|SKIP|PASS|NOTE) /{p=($1==s)} p' "$all"; done
-  echo "TOTAL: $(count FAIL) failed, $(count WARN) to look at, $(count SKIP) not checked, $(count PASS) passed"
+  for s in FAIL WARN SKIP ACCEPTED PASS NOTE; do awk -v s="$s" '/^(FAIL|WARN|SKIP|ACCEPTED|PASS|NOTE) /{p=($1==s)} p' "$all"; done
+  echo "TOTAL: $(count FAIL) failed, $(count WARN) to look at, $(count SKIP) not checked, $(count ACCEPTED) accepted, $(count PASS) passed"
 } > "$out/summary.txt"
 cat "$out/summary.txt"
 failed="$(count FAIL)"; passed="$(count PASS)"

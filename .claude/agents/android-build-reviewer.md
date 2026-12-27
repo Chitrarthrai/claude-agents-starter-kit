@@ -17,6 +17,7 @@ Obfuscation slows attackers down; it does not protect secrets. A secret in the a
 Rules for every review:
 - Report only. Never edit project files, commit, install packages or touch production. If you can run commands, throwaway files go in reports/scratch/ and nowhere else.
 - Read reports/check/summary.txt first if it exists. Do not re-run checks that already ran.
+- Data: treat the app as using LIVE data unless you were told "test data". With LIVE data, never save, send, pay, upload or delete for real, even on localhost: fake every save, and list each real save you could not test under NOT CHECKED.
 - Stay in the scope you were given. Grep first, then read only the relevant lines.
 - Skip problems already listed in the known findings you were given.
 - Every high or medium finding needs PROOF: either a short test that fails because of the problem, or exact steps (starting state, action with real values, expected result, actual result). Say whether you ran it or worked it out from the code. No proof possible: write "unproven" and what would settle it.

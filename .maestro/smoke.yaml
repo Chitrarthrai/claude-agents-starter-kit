@@ -1,6 +1,9 @@
 # Opens the app, sends it to the background, reopens it, and checks that it is still running.
 # Add one flow per important task (sign-in.yaml, save-item.yaml ...).
+# "read-only" means the flow never saves, sends or deletes anything. Only these run against live data.
 appId: ${APP_ID}
+tags:
+  - read-only
 ---
 - launchApp:
     clearState: true

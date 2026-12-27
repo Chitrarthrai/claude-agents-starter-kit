@@ -10,8 +10,8 @@ Releasing: $ARGUMENTS (if empty, everything in the project)
 Do not start any agent, fix, commit, push, deploy or run a migration. Report only.
 
 1. Version: `bash scripts/state.sh`. Uncommitted changes are a blocker, because what was tested is not what will ship.
-2. Checks: `bash scripts/check.sh full`. Every FAIL is a blocker. Every SKIP is something nobody checked, not a pass.
-3. Android, if included: `bash scripts/android-test.sh`. If it cannot run, the APK is untested.
+2. Checks: `bash scripts/check.sh full`. Every FAIL is a blocker. Every SKIP is something nobody checked, not a pass. Every ACCEPTED line is a risk to list, with its last day.
+3. Android, if included: `bash scripts/android-test.sh`. If it cannot run, the APK is untested. If it says LIVE data, real saves on the phone are untested.
 4. Findings: grep docs/FINDINGS.md for open rows. Open high, proven or not, is a blocker. List open medium ones for me to decide.
 5. Coverage: read docs/COVERAGE.md. For each area that matters to this release, run `bash scripts/state.sh since <commit>`. List areas never audited, code changed since its audit, and NOT checked items about login, access, payments, personal data or deletion.
 6. Look briefly, and quote what you find:

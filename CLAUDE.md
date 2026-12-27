@@ -4,6 +4,9 @@
 - Stack:
 - Web folder / API folder / phone app folder:
 - Start locally: `...`  Local URL: http://localhost:3000
+- Local site uses: test data / LIVE data
+- Phone test app uses: test data / LIVE data
+<!-- Keep one answer on each of the two lines above. A site on localhost can still write to the live database, and a release app usually does. Unanswered counts as LIVE: audits then fake every save. -->
 - Run tests: `...`
 - Numbers that must always be right (totals, balances, dates):
 

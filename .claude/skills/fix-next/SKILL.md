@@ -8,7 +8,7 @@ disable-model-invocation: true
 Finding: $ARGUMENTS (if empty, take the highest-severity open one in docs/FINDINGS.md, proven before unproven)
 
 1. Read that finding's row and proof, then only the code involved. State the cause in one sentence.
-2. Reproduce it first, with a test that fails because of the problem where practical. If you cannot reproduce it, change no code: set Proof to `unproven`, say what you tried, and stop.
+2. Reproduce it first, with a test that fails because of the problem where practical. If `bash scripts/state.sh data` says LIVE for that app, fake every save. If you cannot reproduce it, change no code: set Proof to `unproven`, say what you tried, and stop.
 3. Ask me before a fix that changes the database schema, stored data, login, access rules, a public API or signing.
 4. Make the smallest fix at the cause. No unrelated refactoring.
 5. Run the test or steps again, then `bash scripts/check.sh quick`.

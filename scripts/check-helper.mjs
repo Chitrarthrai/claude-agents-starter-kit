@@ -99,21 +99,80 @@ if (mode === "plan") {
   }
 }
 
+// Accepted risks: package | severity | reason | last day (YYYY-MM-DD)
+const RANK = { low: 1, moderate: 2, high: 3, critical: 4 };
+const readRisks = (file) => {
+  const risks = new Map(), bad = [];
+  let text = "";
+  try { text = fs.readFileSync(file, "utf8"); } catch { return { risks, bad }; }
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (!line.trim() || line.trim().startsWith("#")) return;
+    const [name, severity, reason, until] = line.split("|").map((x) => x.trim());
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(until || "") ? new Date(until + "T00:00:00Z") : null;
+    const realDay = day && !isNaN(day) && day.toISOString().startsWith(until);
+    const why = !name ? "no package" : !RANK[severity?.toLowerCase()] ? "severity must be low, moderate, high or critical" : !reason ? "no reason" : !realDay ? "last day must be a real date like 2027-03-31" : risks.has(name) ? "package is listed twice" : "";
+    if (why) bad.push(`line ${i + 1}: ${why}`);
+    else risks.set(name, { severity: severity.toLowerCase(), reason, until });
+  });
+  return { risks, bad };
+};
+
+if (mode === "risks") {
+  for (const b of readRisks(args[0]).bad) console.log(b);
+}
+
 if (mode === "audit") {
-  // args: production report, full report. Exit 3 = could not check.
-  const names = (f) => {
+  // args: production report, full report, accepted-risks file, label. Exit 3 = could not check.
+  // Returns package -> { severity, own: worst problem of its own, via: packages that cause the rest }
+  const load = (f) => {
     const j = readJson(f);
     if (!j || j.error || !(j.vulnerabilities || j.advisories)) return null;
-    const bad = new Map();
-    const add = (n, sev) => { if (sev === "critical" || (sev === "high" && !bad.has(n))) bad.set(n, sev); };
-    for (const [n, v] of Object.entries(j.vulnerabilities || {})) add(n, v.severity);
-    for (const v of Object.values(j.advisories || {})) add(v.module_name || v.name, v.severity);
-    return bad;
+    const all = new Map();
+    for (const [n, v] of Object.entries(j.vulnerabilities || {})) {
+      const own = (v.via || []).filter((x) => typeof x === "object").map((x) => x.severity).sort((a, b) => RANK[b] - RANK[a])[0];
+      all.set(n, { severity: v.severity, own, via: (v.via || []).filter((x) => typeof x === "string") });
+    }
+    for (const v of Object.values(j.advisories || {})) {
+      const n = v.module_name || v.name, old = all.get(n);
+      if (!old || RANK[v.severity] > RANK[old.severity]) all.set(n, { severity: v.severity, own: v.severity, via: [] });
+    }
+    return all;
   };
-  const users = names(args[0]), all = names(args[1]);
+  const users = load(args[0]), all = load(args[1]);
   if (!users || !all) process.exit(3);
-  const tools = new Map([...all].filter(([n]) => !users.has(n)));
-  const list = (m) => [...m].slice(0, 8).map(([n, s]) => `${n} (${s})`).join(", ") + (m.size > 8 ? `, and ${m.size - 8} more` : "");
-  console.log(users.size ? `FAIL|${list(users)}` : "PASS|");
-  console.log(tools.size ? `WARN|${list(tools)}` : "PASS|");
+  const { risks } = readRisks(args[2]);
+  const label = args[3];
+  const now = new Date();
+  const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+  const serious = (sev) => RANK[sev] >= RANK.high;
+
+  // Why a package is not accepted ("" = accepted). A package whose only problem comes from accepted packages is accepted too.
+  const refusal = (name, map, seen = new Set()) => {
+    const v = map.get(name), r = risks.get(name);
+    if (r) {
+      if (RANK[v.severity] > RANK[r.severity]) return `accepted only as ${r.severity}`;
+      if (r.until < today) return `acceptance ended ${r.until}`;
+      return "";
+    }
+    if (serious(v.own) || !v.via.length) return "not accepted";
+    seen.add(name);
+    const causes = v.via.filter((c) => map.has(c) && serious(map.get(c).severity) && !seen.has(c));
+    if (!causes.length) return seen.size > 1 ? "" : "not accepted";
+    return causes.map((c) => refusal(c, map, seen)).find(Boolean) ? "not accepted" : "";
+  };
+  const report = (names, map, status, title) => {
+    const open = [], accepted = [];
+    for (const n of names) {
+      const v = map.get(n), why = refusal(n, map), r = risks.get(n);
+      if (why) open.push(`${n} (${v.severity}${why === "not accepted" ? "" : ", " + why}${!serious(v.own) && v.via.length ? ", through " + v.via.slice(0, 2).join(" and ") : ""})`);
+      else accepted.push(r ? `${n} (${v.severity}) until ${r.until}: ${r.reason}` : `${n} (${v.severity}), only through accepted ${v.via.slice(0, 2).join(" and ")}`);
+    }
+    if (open.length) console.log(`${status} ${title}: ${open.slice(0, 8).join(", ")}${open.length > 8 ? `, and ${open.length - 8} more` : ""}`);
+    else if (!accepted.length) console.log(`PASS ${title}`);
+    for (const a of accepted) console.log(`ACCEPTED ${title}: ${a}`);
+  };
+  const seriousNames = (map) => [...map].filter(([, v]) => serious(v.severity)).map(([n]) => n);
+  const reach = seriousNames(users);
+  report(reach, users, "FAIL", `${label}-dependencies that reach users`);
+  report(seriousNames(all).filter((n) => !reach.includes(n)), all, "WARN", `${label}-dependencies, tools only`);
 }

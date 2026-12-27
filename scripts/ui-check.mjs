@@ -1,6 +1,14 @@
 // Opens pages at 4 widths in light and dark, and prints only the problems. Uses no Claude tokens itself.
-// node scripts/ui-check.mjs <url> [more urls] [--state login.json] [--from web] [--allow-host test.example.com]
-// Needs Playwright in the project, one folder down, or installed globally.
+// node scripts/ui-check.mjs <url> [more urls] [options]
+//   --login <url>          open this sign-in or demo link first, and stay signed in (opened for real)
+//   --state <file>         or use a saved Playwright sign-in
+//   --dark <key=value>     localStorage setting that turns on the app's own dark theme
+//   --reads-only <text>    with live data: let through requests whose address contains this text, because they only read
+//   --allow-host <name>    a test site you own that is not on this computer
+//   --from <folder>        where Playwright is installed
+// Exit: 0 no problems, 1 problems found, 2 wrong options, 3 not tested.
+// Unless CLAUDE.md says "Local site uses: test data", every request that could save is faked, not sent.
+// Plain page addresses (GET) are opened for real, so do not check a link that changes something just by being opened.
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -29,12 +37,59 @@ async function loadPlaywright(from) {
   throw new Error("Playwright was not found. In your web folder run: npm install -D playwright, then: npx playwright install chromium");
 }
 
-// For throwaway test scripts: const browser = await openBrowser();
-export async function openBrowser({ from, ...options } = {}) {
+// Same rule as state.sh: only a clear "test data" counts, anything else is LIVE.
+export function usesTestData() {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const answers = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"].flatMap((f) => {
+    let text = ""; try { text = fs.readFileSync(path.join(root, f), "utf8"); } catch { /* not there */ }
+    return text.replace(/<!--.*?-->/g, "").replace(/[*`\r]/g, "").split("\n").map((l) => l.match(/^[\s-]*local site uses:(.*)$/i)?.[1]).filter((x) => x !== undefined);
+  });
+  return answers.length > 0 && answers.every((a) => /test data/i.test(a) && !/live|prod|not /i.test(a));
+}
+
+// Answers every request that could write, without sending it. Reads go through as normal.
+async function fakeSaves(context, readsOnly, faked) {
+  const known = (url) => readsOnly.some((t) => url.includes(t));
+  const note = (method, url) => { const k = `${method} ${url.split("?")[0].slice(0, 100)}`; faked.set(k, (faked.get(k) || 0) + 1); };
+  await context.route("**/*", async (route) => {
+    const req = route.request(), method = req.method(), url = req.url();
+    if (["GET", "HEAD", "OPTIONS"].includes(method) || known(url)) return route.fallback();
+    let body = null; try { body = req.postDataJSON(); } catch { /* not JSON */ }
+    // GraphQL sends reads as POST too: let it through only if every operation is clearly a query.
+    const ops = Array.isArray(body) ? body : [body];
+    if (method === "POST" && ops.length && ops.every((o) => typeof o?.query === "string" && /^\s*(#.*\n\s*)*(query\b|\{|fragment\b)/.test(o.query) && !/\b(mutation|subscription)\b/.test(o.query))) return route.fallback();
+    note(method, url);
+    const origin = (await req.allHeaders()).origin;
+    return route.fulfill({
+      status: 200, contentType: "application/json", body: JSON.stringify(body && typeof body === "object" ? body : {}),
+      headers: origin ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true" } : {},
+    });
+  });
+  // Live connections can write as well, so they open but reach nothing.
+  if (!context.routeWebSocket) throw new Error("Faking saves needs Playwright 1.48 or newer. Update it, or use test data.");
+  await context.routeWebSocket(/.*/, (ws) => { if (known(ws.url())) ws.connectToServer(); else note("SOCKET", ws.url()); });
+}
+
+// For throwaway test scripts: const browser = await openBrowser(); const page = await browser.newPage();
+// With live data, saves are faked in every page it opens. browser.faked lists them.
+export async function openBrowser({ from, readsOnly = [], ...options } = {}) {
   const chromium = await loadPlaywright(from);
-  let first;
+  let first, browser;
   for (const extra of [{}, { channel: "chrome" }, { channel: "msedge" }]) {
-    try { return await chromium.launch({ ...options, ...extra }); } catch (e) { first ??= e; }
+    try { browser = await chromium.launch({ ...options, ...extra }); break; } catch (e) { first ??= e; }
+  }
+  if (browser) {
+    browser.faked = new Map();
+    if (usesTestData()) return browser;
+    const open = browser.newContext.bind(browser);
+    browser.openForReal = open; // only for the sign-in link the person gave
+    browser.newContext = async (o = {}) => {
+      const context = await open({ ...o, serviceWorkers: "block" }); // a service worker could save behind our back
+      await fakeSaves(context, readsOnly, browser.faked);
+      return context;
+    };
+    browser.newPage = async (o) => { const c = await browser.newContext(o); const page = await c.newPage(); page.once("close", () => c.close().catch(() => {})); return page; };
+    return browser;
   }
   throw new Error("No browser could be started. Run: npx playwright install chromium\n" + String(first.message).split("\n")[0]);
 }
@@ -117,24 +172,48 @@ async function keyboard(page) {
   return { total, reached: visited.size, noFocusRing, stuck };
 }
 
+// Opens the sign-in or demo link once and keeps what it stored.
+async function signIn(browser, link) {
+  const context = await (browser.openForReal || browser.newContext.bind(browser))({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  try {
+    const answer = await page.goto(link, { waitUntil: "load", timeout: 30000 });
+    if (answer && answer.status() >= 400) throw new Error(`it answered ${answer.status()}`);
+    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+    if (await page.locator("input[type=password]:visible").count()) throw new Error("the page still asks for a password. Use a link that signs in by itself, or --state");
+    const session = await page.evaluate(() => ({ origin: location.origin, items: { ...sessionStorage } }));
+    const state = await context.storageState({ indexedDB: true });
+    return { state, session };
+  } catch (e) { throw new Error("The sign-in link did not work: " + String(e.message).split("\n")[0].replaceAll(link, "(link)")); }
+  finally { await context.close(); }
+}
+
 async function main() {
-  const urls = [], opt = { "allow-host": [] };
+  const urls = [], opt = { "allow-host": [], "reads-only": [] };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i++) {
     if (!argv[i].startsWith("--")) { urls.push(argv[i]); continue; }
     const key = argv[i].slice(2), value = argv[++i];
-    if (!["state", "from", "allow-host"].includes(key) || !value) { console.error(`Unknown or empty option --${key}`); process.exit(2); }
-    if (key === "allow-host") opt[key].push(value); else opt[key] = value;
+    if (!["state", "from", "allow-host", "login", "dark", "reads-only"].includes(key) || !value) { console.error(`Unknown or empty option --${key}`); process.exit(2); }
+    if (Array.isArray(opt[key])) opt[key].push(value); else opt[key] = value;
   }
-  if (!urls.length) { console.error("Usage: node scripts/ui-check.mjs <url> [more urls] [--state login.json] [--from web] [--allow-host name]"); process.exit(2); }
-  for (const u of urls) {
-    let host; try { host = new URL(u).hostname; } catch { console.error(`Not a full address: ${u}`); process.exit(2); }
+  if (!urls.length) { console.error("Usage: node scripts/ui-check.mjs <url> [more urls] [--login url | --state file] [--dark key=value] [--reads-only text] [--allow-host name] [--from folder]"); process.exit(2); }
+  if (opt.login && opt.state) { console.error("Use --login or --state, not both."); process.exit(2); }
+  const cut = opt.dark?.indexOf("=") ?? -1;
+  if (opt.dark && cut < 1) { console.error("--dark needs key=value, for example --dark theme=dark"); process.exit(2); }
+  const dark = opt.dark && { key: opt.dark.slice(0, cut), value: opt.dark.slice(cut + 1), origins: urls.map((u) => { try { return new URL(u).origin; } catch { return ""; } }) };
+  for (const u of [...urls, ...(opt.login ? [opt.login] : [])]) {
+    let host; try { host = new URL(u).hostname; } catch { console.error(`Not a full address: ${u === opt.login ? "the --login link" : u}`); process.exit(2); }
     const local = /^(localhost|127\.0\.0\.1|\[::1\]|10\..*|192\.168\..*|.*\.(localhost|test|local))$/.test(host);
     if (!local && !opt["allow-host"].includes(host)) { console.error(`${host} is not a local address. If it is a test site you own, add --allow-host ${host}. Never use production.`); process.exit(2); }
   }
-  const browser = await openBrowser({ from: opt.from });
+  const browser = await openBrowser({ from: opt.from, readsOnly: opt["reads-only"] });
+  console.log(usesTestData() ? "Data: test data, so requests are sent for real." : "Data: LIVE (or not stated in CLAUDE.md). Every request that could save is faked, not sent.");
+  let login = null;
+  if (opt.login) { login = await signIn(browser, opt.login); console.log("Signed in with the link (opened for real)."); }
   fs.mkdirSync("reports/screens", { recursive: true });
-  let problems = 0;
+  let problems = 0, opened = 0;
   for (const url of urls) {
     const found = new Map(); // problem -> where it was seen
     const add = (kind, what, where) => { const k = `${kind}: ${what}`; if (!found.has(k)) found.set(k, new Set()); found.get(k).add(where); };
@@ -143,7 +222,9 @@ async function main() {
     let landed = "", keys = null;
     for (const scheme of ["light", "dark"]) for (const width of WIDTHS) {
       const where = `${width} ${scheme}`;
-      const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: scheme, storageState: opt.state });
+      const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: scheme, storageState: login?.state || opt.state });
+      if (login) await context.addInitScript(({ origin, items }) => { if (location.origin === origin && !sessionStorage.length) for (const [k, v] of Object.entries(items)) sessionStorage.setItem(k, v); }, login.session);
+      if (dark) await context.addInitScript(({ key, value, origins, on }) => { if (!origins.includes(location.origin)) return; if (on) localStorage.setItem(key, value); else if (localStorage.getItem(key) === value) localStorage.removeItem(key); }, { ...dark, on: scheme === "dark" });
       const page = await context.newPage();
       page.on("console", (m) => { if (m.type() === "error" && !/^Failed to load resource/.test(m.text())) add("console error", m.text().split("\n")[0].slice(0, 160), where); });
       page.on("pageerror", (e) => add("script crash", String(e.message).split("\n")[0].slice(0, 160), where));
@@ -151,7 +232,7 @@ async function main() {
       try {
         await page.goto(url, { waitUntil: "load", timeout: 30000 });
         await page.waitForTimeout(700);
-        landed = page.url();
+        landed = page.url(); opened++;
         const r = await page.evaluate(inspect);
         if (r.overflow) add("sideways scroll", r.overflow, where);
         for (const x of r.unnamed) add("control without a name", x, where);
@@ -165,7 +246,7 @@ async function main() {
       await context.close();
     }
     console.log(`\n${url}${landed && landed.replace(/\/$/, "") !== url.replace(/\/$/, "") ? `  -> ended up at ${landed.split("?")[0]} (sign-in needed?)` : ""}`);
-    if (background.light && background.light === background.dark) console.log("  NOTE dark mode: looks the same as light. Not supported, or it uses the app's own switch: test that by hand.");
+    if (background.light && background.light === background.dark) console.log(dark ? `  NOTE dark mode: --dark ${dark.key} changed nothing. Check the key and value in the app's code.` : "  NOTE dark mode: looks the same as light. If the app has its own switch, pass --dark key=value.");
     if (keys) {
       console.log(`  NOTE keyboard: Tab reached ${keys.reached} of ${keys.total} controls.`);
       if (keys.stuck) add("keyboard stuck on", keys.stuck, "1280 light");
@@ -178,7 +259,15 @@ async function main() {
     console.log(`  Screenshots: reports/screens/${slug}-<width>-<light|dark>.png`);
   }
   console.log(`\nTOTAL: ${problems} kinds of problem. Not tested here: saving, forms, menus, dialogs, text over pictures.`);
+  if (browser.faked.size) {
+    console.log("Faked, not sent (NOT CHECKED for real):");
+    for (const [k, n] of [...browser.faked].slice(0, 15)) console.log(`  ${k}${n > 1 ? ` x${n}` : ""}`);
+    if (browser.faked.size > 15) console.log(`  ... and ${browser.faked.size - 15} more`);
+    console.log("  If a page looks empty because one of these only reads, run again with --reads-only <part of its address>.");
+  }
   await browser.close();
+  if (!opened) { console.error("NOT TESTED: no page could be opened. Is the site running?"); process.exit(3); }
+  process.exitCode = problems ? 1 : 0;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

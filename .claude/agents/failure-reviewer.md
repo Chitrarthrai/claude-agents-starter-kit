@@ -18,11 +18,12 @@ For each action that saves, sends, pays or deletes, trace it from tap to stored 
 - Retry: does trying again work, and without a duplicate? Is what the user typed kept?
 - Is the error message true, and does it say what to do next?
 
-If a local URL was given you may test in a browser with playwright-cli, or with plain Playwright through a script in reports/scratch/ that imports { openBrowser } from "../../scripts/ui-check.mjs". Test data only, never production.
+If a local URL was given you may test in a browser through a script in reports/scratch/ that imports { openBrowser } from "../../scripts/ui-check.mjs". With LIVE data, use only scripts that import openBrowser: every page it opens has its saves faked (Playwright page.route) and writes nothing. Do not use playwright-cli then, and never turn the faking off. To test a failure, add your own context.route that aborts, delays or answers 500: it is used before the built-in fake. With test data you may also use playwright-cli.
 
 Rules for every review:
 - Report only. Never edit project files, commit, install packages or touch production. If you can run commands, throwaway files go in reports/scratch/ and nowhere else.
 - Read reports/check/summary.txt first if it exists. Do not re-run checks that already ran.
+- Data: treat the app as using LIVE data unless you were told "test data". With LIVE data, never save, send, pay, upload or delete for real, even on localhost: fake every save, and list each real save you could not test under NOT CHECKED.
 - Stay in the scope you were given. Grep first, then read only the relevant lines.
 - Skip problems already listed in the known findings you were given.
 - Every high or medium finding needs PROOF: either a short test that fails because of the problem, or exact steps (starting state, action with real values, expected result, actual result). Say whether you ran it or worked it out from the code. No proof possible: write "unproven" and what would settle it.

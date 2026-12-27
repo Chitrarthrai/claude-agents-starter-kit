@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs the real release APK on a running emulator and runs the Maestro flows.
 # Usage: bash scripts/android-test.sh [--apk file.apk] [--flows folder-or-file]
+# If CLAUDE.md does not say "Phone test app uses: test data", only flows tagged read-only are run.
 # Needs: Android SDK tools, a running emulator, Maestro. Exit 0 = passed, 1 = failed, 3 = NOT tested.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -28,6 +29,14 @@ signer="$(find_tool apksigner)"; align="$(find_tool zipalign)"
 [ -n "$adb" ] || stop "adb was not found. Install Android Studio, or set ANDROID_HOME to the SDK folder."
 command -v maestro >/dev/null 2>&1 || stop "Maestro is not installed (see README-START-HERE.md)."
 [ -e "$flows" ] || stop "no flows at $flows."
+
+phone="$(bash scripts/state.sh data)"; tags=""
+case "$phone" in
+  *phone=test*) echo "Data: test data, so real saves are allowed.";;
+  *) echo "Data: LIVE (or not stated in CLAUDE.md). Running only flows tagged read-only. Real saves are NOT CHECKED."
+     grep -rlE '^[[:space:]]*(tags:.*[^a-z-]read-only([^a-z-]|$)|-[[:space:]]*["'"'"']?read-only["'"'"']?[[:space:]]*$)' --include='*.yaml' --include='*.yml' "$flows" >/dev/null 2>&1 || stop "no flow in $flows is tagged read-only, and the app may use live data."
+     tags="--include-tags=read-only";;
+esac
 
 # Emulators only, never a personal phone.
 device="$("$adb" devices | tr -d '\r' | awk '$1 ~ /^emulator-/ && $2 == "device" {print $1; exit}')"
@@ -64,7 +73,7 @@ if ! result="$("$adb" -s "$device" install -r "$apk" 2>&1)"; then
 fi
 "$adb" -s "$device" logcat -b crash -c >/dev/null 2>&1
 echo "Testing $app on $device with $flows"
-maestro --device "$device" test -e APP_ID="$app" "$flows" > reports/android/maestro.log 2>&1 < /dev/null; code=$?
+maestro --device "$device" test -e APP_ID="$app" $tags "$flows" > reports/android/maestro.log 2>&1 < /dev/null; code=$?
 tail -n 25 reports/android/maestro.log | cut -c1-200
 "$adb" -s "$device" logcat -b crash -d > reports/android/crash.log 2>/dev/null
 if grep -qF "$app" reports/android/crash.log; then
