@@ -3,7 +3,8 @@
 //   --login <url>          open this sign-in or demo link first, and stay signed in (opened for real)
 //   --state <file>         or use a saved Playwright sign-in
 //   --dark <key=value>     localStorage setting that turns on the app's own dark theme
-//   --reads-only <text>    with live data: let through requests whose address contains this text, because they only read
+//   --reads-only <text>    with live data: let through requests whose address contains this text, because they only read.
+//                          Leave out a first "/": write rpc/read, because Git Bash on Windows changes /rpc/read
 //   --allow-host <name>    a test site you own that is not on this computer
 //   --from <folder>        where Playwright is installed
 // Exit: 0 no problems, 1 problems found, 2 wrong options, 3 not tested.
@@ -111,8 +112,9 @@ function inspect() {
       || (el.tagName === "INPUT" && ["submit", "button", "reset"].includes(el.type) && (el.value || el.type !== "button"));
     if (!name) out.unnamed.push(label(el));
     const r = el.getBoundingClientRect();
+    // 1px wide or high means hidden on purpose, like a "Skip to content" link that appears when focused.
     const inText = el.tagName === "A" && getComputedStyle(el).display === "inline";
-    if (!inText && !["checkbox", "radio"].includes(el.type) && (r.width < 24 || r.height < 24)) out.small.push(`${label(el)} ${Math.round(r.width)}x${Math.round(r.height)}`);
+    if (!inText && !["checkbox", "radio"].includes(el.type) && r.width > 1 && r.height > 1 && (r.width < 24 || r.height < 24)) out.small.push(`${label(el)} ${Math.round(r.width)}x${Math.round(r.height)}`);
   }
   for (const img of document.images) if (img.complete && !img.naturalWidth && visible(img)) out.images.push(img.getAttribute("src")?.slice(0, 80));
   const ctx = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
@@ -144,32 +146,53 @@ function inspect() {
   return out;
 }
 
+// Some controls take several Tab presses by design: a date has day, month, year and picker.
+const DATE_PRESSES = 8, EMBED_PRESSES = 30, MAX_CONTROLS = 250;
+
 async function keyboard(page) {
   const noFocusRing = [], visited = new Set();
-  const total = await page.evaluate(() => [...document.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, [tabindex]")]
-    .filter((e) => { const r = e.getBoundingClientRect(); return r.width && r.height && !e.disabled && e.tabIndex >= 0 && getComputedStyle(e).visibility !== "hidden"; }).length);
+  await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; animation: none !important; }" }).catch(() => {});
+  const total = await page.evaluate(() => {
+    const groups = new Set();
+    return [...document.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, summary, iframe, audio[controls], video[controls], [tabindex]")].filter((e) => {
+      const r = e.getBoundingClientRect();
+      if (!r.width || !r.height || e.disabled || e.tabIndex < 0 || getComputedStyle(e).visibility === "hidden") return false;
+      if (e.type !== "radio" || !e.name) return true;
+      const first = !groups.has(e.name); groups.add(e.name); return first; // Tab visits a radio group once
+    }).length;
+  });
   await page.evaluate(() => { window.__n = 0; document.activeElement?.blur?.(); });
-  let stuck = "", last = -1;
-  for (let i = 0; i < Math.min(total + 2, 60); i++) {
+  let stuck = "", last = -1, presses = 0, cut = false;
+  for (;;) {
+    if (visited.size >= MAX_CONTROLS) { cut = true; break; }
     await page.keyboard.press("Tab");
-    const s = await page.evaluate(async () => {
+    const s = await page.evaluate(async ({ last, DATE_PRESSES, EMBED_PRESSES }) => {
       const el = document.activeElement;
-      if (!el || el === document.body || el === document.documentElement || el.tagName === "IFRAME") return null;
+      if (!el || el === document.body || el === document.documentElement) return null;
       const id = (el.__tab ??= ++window.__n);
-      const settle = () => new Promise((r) => setTimeout(r, 220));
-      const look = () => { const out = []; for (const e of [el, el.parentElement, ...el.children].filter(Boolean)) { const c = getComputedStyle(e); out.push(c.outlineStyle === "none" ? "" : c.outlineStyle + c.outlineWidth + c.outlineColor, c.boxShadow, c.borderColor, c.backgroundColor, c.textDecorationLine, c.color); } return out.join("|"); };
-      await settle(); const on = look(); el.blur(); await settle(); const off = look(); el.focus({ focusVisible: true });
       const t = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("name") || "").trim().replace(/\s+/g, " ").slice(0, 30);
-      return { id, same: on === off, name: el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (t ? ` "${t}"` : "") };
-    });
+      const name = el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (t ? ` "${t}"` : "");
+      const embed = ["IFRAME", "AUDIO", "VIDEO"].includes(el.tagName) || !!el.shadowRoot || el.tagName.includes("-");
+      const date = el.tagName === "INPUT" && ["date", "time", "datetime-local", "month", "week"].includes(el.type);
+      const allowed = embed ? EMBED_PRESSES : date ? DATE_PRESSES : 1;
+      // Still on the same control: do not touch its focus, or a date would jump back to its first part.
+      if (id === last || embed) return { id, name, allowed, same: false };
+      const wait = () => new Promise((r) => setTimeout(r, 40));
+      const look = () => { const out = []; for (const e of [el, el.parentElement, ...el.children].filter(Boolean)) { const c = getComputedStyle(e); out.push(c.outlineStyle === "none" ? "" : c.outlineStyle + c.outlineWidth + c.outlineColor, c.boxShadow, c.borderColor, c.backgroundColor, c.textDecorationLine, c.color); } return out.join("|"); };
+      await wait(); const on = look(); el.blur(); await wait(); const off = look(); el.focus({ focusVisible: true });
+      return { id, name, allowed, same: on === off };
+    }, { last, DATE_PRESSES, EMBED_PRESSES });
     if (!s) break;
-    if (s.id === last) { stuck = s.name; break; }
-    last = s.id;
-    if (visited.has(s.id)) break;
+    if (s.id === last) {
+      if (++presses > s.allowed) { stuck = s.name; break; }
+      continue;
+    }
+    if (visited.has(s.id)) break; // back at the start
+    last = s.id; presses = 1;
     visited.add(s.id);
     if (s.same) noFocusRing.push(s.name);
   }
-  return { total, reached: visited.size, noFocusRing, stuck };
+  return { total, reached: visited.size, noFocusRing, stuck, cut };
 }
 
 // Opens the sign-in or demo link once and keeps what it stored.
@@ -196,6 +219,15 @@ async function main() {
     if (!argv[i].startsWith("--")) { urls.push(argv[i]); continue; }
     const key = argv[i].slice(2), value = argv[++i];
     if (!["state", "from", "allow-host", "login", "dark", "reads-only"].includes(key) || !value) { console.error(`Unknown or empty option --${key}`); process.exit(2); }
+    // Git Bash on Windows turns "/rpc/read" into "C:/Program Files/Git/rpc/read" before this script sees it.
+    if (key !== "state" && key !== "from" && /(^|=)[A-Za-z]:[\\/]/.test(value)) {
+      const meant = value.replace(/(^|=)[A-Za-z]:[\\/](?:.*?[\\/])?(?:Git|msys64|msys32)[\\/]/i, "$1");
+      const fix = key === "login" ? "Give the full address, starting with http"
+        : key === "dark" ? "Put MSYS_NO_PATHCONV=1 in front of the command to stop that"
+        : `Leave out the first "/"${meant !== value ? `: --${key} ${meant}` : ", for example: --reads-only rpc/read"}`;
+      console.error(`Git Bash changed the value of --${key} to "${value}", because it has a "/" at the start. ${fix}`);
+      process.exit(2);
+    }
     if (Array.isArray(opt[key])) opt[key].push(value); else opt[key] = value;
   }
   if (!urls.length) { console.error("Usage: node scripts/ui-check.mjs <url> [more urls] [--login url | --state file] [--dark key=value] [--reads-only text] [--allow-host name] [--from folder]"); process.exit(2); }
@@ -248,7 +280,7 @@ async function main() {
     console.log(`\n${url}${landed && landed.replace(/\/$/, "") !== url.replace(/\/$/, "") ? `  -> ended up at ${landed.split("?")[0]} (sign-in needed?)` : ""}`);
     if (background.light && background.light === background.dark) console.log(dark ? `  NOTE dark mode: --dark ${dark.key} changed nothing. Check the key and value in the app's code.` : "  NOTE dark mode: looks the same as light. If the app has its own switch, pass --dark key=value.");
     if (keys) {
-      console.log(`  NOTE keyboard: Tab reached ${keys.reached} of ${keys.total} controls.`);
+      console.log(`  NOTE keyboard: Tab reached ${keys.reached} of ${keys.total} controls${keys.cut ? ", then the test stopped at its limit. Check the rest by hand" : ""}.`);
       if (keys.stuck) add("keyboard stuck on", keys.stuck, "1280 light");
       for (const x of keys.noFocusRing) add("no visible focus", x, "1280 light");
     }
@@ -263,7 +295,7 @@ async function main() {
     console.log("Faked, not sent (NOT CHECKED for real):");
     for (const [k, n] of [...browser.faked].slice(0, 15)) console.log(`  ${k}${n > 1 ? ` x${n}` : ""}`);
     if (browser.faked.size > 15) console.log(`  ... and ${browser.faked.size - 15} more`);
-    console.log("  If a page looks empty because one of these only reads, run again with --reads-only <part of its address>.");
+    console.log("  If a page looks empty because one of these only reads, run again with --reads-only <part of its address, without a first \"/\">.");
   }
   await browser.close();
   if (!opened) { console.error("NOT TESTED: no page could be opened. Is the site running?"); process.exit(3); }

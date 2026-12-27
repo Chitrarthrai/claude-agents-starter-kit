@@ -75,8 +75,10 @@ Only a clear "test data" allows real saves. Empty, unclear or unanswered means L
 | `--login <url>` | open a sign-in or demo link first. It is opened **for real**, even with live data |
 | `--state <file>` | use a saved Playwright sign-in instead |
 | `--dark theme=dark` | the localStorage setting behind your own dark mode switch |
-| `--reads-only <text>` | with live data, let through requests that only read but look like saves |
+| `--reads-only <text>` | with live data, let through requests that only read but look like saves. Give part of the address **without the first `/`**: `rpc/read`, not `/rpc/read` |
 | `--allow-host <name>` | check a test site you own |
+
+On Windows, Git Bash rewrites option values that start with `/` into a folder such as `C:/Program Files/Git/...`. The script stops and tells you if that happens.
 
 It exits with 1 when it finds problems and 3 when it could not test, so you can use it in other scripts.
 
