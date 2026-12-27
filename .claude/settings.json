@@ -1,0 +1,26 @@
+{
+  "attribution": { "commit": "", "pr": "" },
+  "permissions": {
+    "allow": [
+      "Bash(bash scripts/check.sh *)",
+      "Bash(bash scripts/state.sh *)",
+      "Bash(bash scripts/android-test.sh *)",
+      "Bash(node scripts/ui-check.mjs *)",
+      "Bash(npm test *)",
+      "Bash(npm run lint *)",
+      "Bash(npm run build *)",
+      "Bash(npx playwright test *)",
+      "Bash(playwright-cli *)",
+      "Bash(git status *)",
+      "Bash(git diff *)"
+    ],
+    "ask": ["Bash(git push *)", "Bash(npm publish *)"],
+    "deny": [
+      "Read(./**/.env)",
+      "Read(./**/.env.*)",
+      "Read(./**/*.jks)",
+      "Read(./**/*.keystore)",
+      "Bash(git push --force *)"
+    ]
+  }
+}

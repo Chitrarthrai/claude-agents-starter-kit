@@ -1,0 +1,93 @@
+# Multi-agent starter kit
+
+Ten review agents that only report, three commands, and free checks that use no Claude tokens. One agent runs at a time to keep usage low.
+
+## Install
+1. Commit your project first, so you can undo everything.
+2. Copy these into the project's main folder: `.claude`, `.maestro`, `scripts`, `docs`, `CLAUDE.md`. Folders starting with a dot may be hidden: press Cmd+Shift+. on a Mac, or turn on hidden items in Windows Explorer. If a file already exists, merge it by hand.
+3. Fill in the top of `CLAUDE.md`, and set `IGNORE` in `scripts/check.conf` if you have old folders to leave out.
+4. Add `reports/` to `.gitignore`.
+5. Start Claude Code in that folder and type `/audit`: the command should appear in the menu. New agents usually appear within seconds. **If they or the commands are missing, close Claude Code and start it again.**
+
+### Upgrading from the first version
+Replace `.claude/agents`, `.claude/skills` and `scripts`. Keep your own `CLAUDE.md` and `docs/FINDINGS.md`; the next audit adds the new columns. Add `docs/COVERAGE.md` and `.maestro`. Merge `.claude/settings.json`. Results are now in `reports/check/summary.txt`, so change that path in your `CLAUDE.md`.
+
+### Free tools (optional, but each missing one is a gap)
+| Tool | Finds | Mac | Windows | Linux |
+|---|---|---|---|---|
+| gitleaks | leaked keys, also in git history | `brew install gitleaks` | download from github.com/gitleaks/gitleaks/releases and add it to PATH | same as Windows |
+| semgrep | risky code | `pipx install semgrep` | `pipx install semgrep` | `pipx install semgrep` |
+| Playwright | web screens | `npm install -D playwright` then `npx playwright install chromium` | same | same |
+| playwright-cli | lets agents click through screens (optional) | `npm install -g @playwright/cli@latest` | same | same |
+| Maestro | the real Android app; needs Java 17+ and an emulator | see docs.maestro.dev | see docs.maestro.dev | see docs.maestro.dev |
+
+Get pipx from pipx.pypa.io. On Windows, run the scripts in Git Bash or WSL. Check with `gitleaks version` and `semgrep --version`.
+
+## Daily loop
+1. `bash scripts/check.sh full` in your terminal (no Claude usage)
+2. `/audit security access server/`
+3. `/fix-next`
+4. Read the change, commit, then `/clear`
+
+Before going live: `/release-check`
+
+## Audits
+`/audit <area> [part] [folder, screen or changes] [deep]`
+
+| Area | Looks for |
+|---|---|
+| `security` + `access`, `login`, `storage`, `server` or `app` | reaching other people's data, and one user breaking the app for everyone |
+| `data` | wrong totals, rounding, time zones, repeats, numbers that differ between screens |
+| `failure` | offline, double tap, half-finished saves, false success messages |
+| `backend` | queries, schema, migrations, error handling |
+| `ui` | 4 widths, light and dark, keyboard, forms, saves that really save |
+| `android build` | Gradle, R8, manifest, signing |
+| `android device` | the real release APK on an emulator |
+| `slop` | dead, duplicated or fake code |
+| `product` | missing or unneeded features |
+
+- **Normal** runs one agent and reports up to 7 findings. If it finds a high one, `finding-verifier` then tries to prove it wrong.
+- **deep** runs the same agent up to 3 times in a row, each time on what the last run missed. Expect roughly 3 times the usage: save it for login, access, payments and personal data.
+- `/audit security` with no part picks the part you audited longest ago.
+- A folder with the same name as a part needs `./`, for example `/audit security access ./server`.
+
+`docs/FINDINGS.md` holds the problems and their proof. `docs/COVERAGE.md` holds what was not checked.
+
+## Reading the check results
+- **SKIP means nobody checked it.** It is not a pass.
+- **Dependencies that reach users** fail the check; **tools only** is a warning. The split trusts your package.json. If your bundler ships something listed under devDependencies, that problem can reach users too.
+- Workspace projects are not tested twice. If the root script names no project, the kit assumes it covers all of them. The NOTE lines show what was assumed.
+- Tests share a database or port? Set `JOBS=1` in `scripts/check.conf`.
+- Risky-code rules are downloaded from semgrep.dev; your code is scanned on your computer.
+
+## Keep the kit out of a public repo
+`docs/FINDINGS.md` lists weaknesses you have not fixed yet, so never publish it. To hide the kit from git on your computer only, run this in the project folder. Remove any line for a file you do want to share:
+
+```bash
+cat >> "$(git rev-parse --git-path info/exclude)" <<'END'
+/.claude/
+/.maestro/
+/CLAUDE.md
+/README-START-HERE.md
+/docs/FINDINGS.md
+/docs/COVERAGE.md
+/scripts/check.sh
+/scripts/check.conf
+/scripts/check-helper.mjs
+/scripts/state.sh
+/scripts/ui-check.mjs
+/scripts/android-test.sh
+/reports/
+END
+git ls-files .claude .maestro CLAUDE.md README-START-HERE.md docs scripts reports
+```
+
+- The last line lists files git already tracks. For each kit file in it, run `git rm --cached <file>` and commit. Older commits still contain it.
+- Hidden files are not backed up by git. Keep a copy somewhere private, and note that `git clean -fdx` deletes them.
+- Never put kit files in a folder your website serves.
+
+## Limits
+- Agents are told not to edit files, and each audit compares the project before and after. That is a check, not a sandbox.
+- The rules that block reading secrets cover Claude's file tools, not every command. Keep production secrets off this machine.
+- Test only apps and servers you own or have permission to test.
+- Get a human security test before you handle payments or sensitive data.

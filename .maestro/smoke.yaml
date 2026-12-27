@@ -1,0 +1,13 @@
+# Opens the app, sends it to the background, reopens it, and checks that it is still running.
+# Add one flow per important task (sign-in.yaml, save-item.yaml ...).
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: true
+- waitForAnimationToEnd
+- assertNotVisible: ".*(has stopped|keeps stopping|isn't responding).*"
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- waitForAnimationToEnd
+- assertNotVisible: ".*(has stopped|keeps stopping|isn't responding).*"
