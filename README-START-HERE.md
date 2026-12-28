@@ -6,7 +6,7 @@ Ten review agents that only report, three commands, and free checks that use no 
 1. Commit your project first, so you can undo everything.
 2. Copy these into the project's main folder: `.claude`, `.maestro`, `scripts`, `docs`, `CLAUDE.md`. Folders starting with a dot may be hidden: press Cmd+Shift+. on a Mac, or turn on hidden items in Windows Explorer. If a file already exists, merge it by hand.
 3. Fill in the top of `CLAUDE.md`, **including what data your local site and phone app use** (see "Live data" below), and set `IGNORE` in `scripts/check.conf` if you have old folders to leave out.
-4. Add `reports/` to `.gitignore`.
+4. Nothing to add to `.gitignore`: the folders the kit makes in `reports/` hide themselves from git.
 5. Start Claude Code in that folder and type `/audit`: the command should appear in the menu. New agents usually appear within seconds. **If they or the commands are missing, close Claude Code and start it again.**
 
 ### Upgrading
@@ -76,7 +76,7 @@ Only a clear "test data" allows real saves. Empty, unclear or unanswered means L
 | `--state <file>` | use a saved Playwright sign-in instead |
 | `--dark theme=dark` | the localStorage setting behind your own dark mode switch |
 | `--reads-only <text>` | with live data, let through requests that only read but look like saves. Give part of the address **without the first `/`**: `rpc/read`, not `/rpc/read` |
-| `--allow-host <name>` | check a test site you own |
+| `--allow-host <name>` | check a test site you own. Not needed for this computer or private network addresses such as `192.168.1.20` |
 
 On Windows, Git Bash rewrites option values that start with `/` into a folder such as `C:/Program Files/Git/...`. The script stops and tells you if that happens.
 

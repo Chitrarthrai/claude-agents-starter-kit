@@ -17,6 +17,8 @@ Works with web apps, APIs and Android apps. The scripts recognize JavaScript, Py
    bash scripts/check.sh full
    ```
 
+   Results go in `reports/`, which stays out of git by itself.
+
 5. Open Claude Code in that folder and run your first audit:
 
    ```

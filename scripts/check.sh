@@ -15,6 +15,7 @@ case "$ANDROID_LINT" in on|off) ;; "") ANDROID_LINT=on;; *) echo "ANDROID_LINT i
 
 root="$PWD"; out="$root/reports/check"; tmp="$out/results"; run="$(date +%s)-$$"; risks="$root/scripts/accepted-risks.conf"
 mkdir -p "$tmp"
+bash scripts/state.sh data >/dev/null   # also hides the reports folders from git
 trap 'kill $(jobs -p) 2>/dev/null; echo "Stopped."; exit 130' INT TERM
 n=0
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -119,6 +120,12 @@ done 3< <(find_projects pubspec.yaml)
 
 run_extra "$EXTRA_QUICK"
 [ "$mode" = full ] && run_extra "$EXTRA_FULL"
+if [ "$n" = 0 ] && [ ! -s "$plan" ] && [ -z "$(find_projects gradlew)" ]; then
+  note SKIP projects "no projects found in $root, up to 4 folders down. Looked for package.json, pyproject.toml, requirements.txt, setup.py, go.mod, pubspec.yaml and gradlew.${IGNORE:+ Left out: $IGNORE.} Is the scripts folder in your project's main folder? For another kind of project, add your own commands to EXTRA_QUICK in scripts/check.conf"
+fi
+if [ -n "$(git ls-files reports/check reports/screens reports/android reports/scratch reports/previous-android 2>/dev/null | head -n 1)" ]; then
+  note WARN reports "old results are saved in git, so every run looks like a change. To fix it, run: git rm -r --cached --ignore-unmatch reports/check reports/screens reports/android reports/scratch reports/previous-android   and commit"
+fi
 
 if [ "$mode" = full ] && has node; then
   while IFS= read -r l <&3; do note WARN accepted-risks "ignored $l"; done 3< <(node scripts/check-helper.mjs risks "$risks")
@@ -162,7 +169,7 @@ else
 fi
 
 # --- Summary ---
-commit="$(git rev-parse --short HEAD 2>/dev/null || echo 'no commit')"; [ -n "$(git status --porcelain 2>/dev/null)" ] && commit="$commit+"
+commit="$(bash scripts/state.sh | sed 's/.*commit=\([^ ]*\).*/\1/')"
 all="$tmp/all"; : > "$all"; for f in "$tmp/$run"-*; do [ -f "$f" ] && cat "$f" >> "$all"; done
 count() { grep -c "^$1 " "$all"; }
 {
@@ -170,6 +177,7 @@ count() { grep -c "^$1 " "$all"; }
   [ -n "$IGNORE" ] && echo "Left out: $IGNORE (still scanned for secrets)"
   for s in FAIL WARN SKIP ACCEPTED PASS NOTE; do awk -v s="$s" '/^(FAIL|WARN|SKIP|ACCEPTED|PASS|NOTE) /{p=($1==s)} p' "$all"; done
   echo "TOTAL: $(count FAIL) failed, $(count WARN) to look at, $(count SKIP) not checked, $(count ACCEPTED) accepted, $(count PASS) passed"
+  [ "$(count PASS)$(count FAIL)" = 00 ] && echo "Nothing was tested, so this does not count as a pass."
 } > "$out/summary.txt"
 cat "$out/summary.txt"
 failed="$(count FAIL)"; passed="$(count PASS)"

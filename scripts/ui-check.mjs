@@ -11,6 +11,7 @@
 // Unless CLAUDE.md says "Local site uses: test data", every request that could save is faked, not sent.
 // Plain page addresses (GET) are opened for real, so do not check a link that changes something just by being opened.
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { execSync } from "node:child_process";
@@ -212,6 +213,17 @@ async function signIn(browser, link) {
   finally { await context.close(); }
 }
 
+// This computer or a private network. Real IP addresses only, so a public name like 10.example.com does not pass.
+const PRIVATE = new net.BlockList();
+for (const [ip, bits] of [["127.0.0.0", 8], ["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16]]) PRIVATE.addSubnet(ip, bits, "ipv4");
+for (const [ip, bits] of [["::1", 128], ["fc00::", 7], ["fe80::", 10]]) PRIVATE.addSubnet(ip, bits, "ipv6");
+export function isLocalHost(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const kind = net.isIP(host);
+  if (kind) return host === "0.0.0.0" || PRIVATE.check(host, kind === 6 ? "ipv6" : "ipv4");
+  return host === "localhost" || /\.(localhost|test|local)$/.test(host);
+}
+
 async function main() {
   const urls = [], opt = { "allow-host": [], "reads-only": [] };
   const argv = process.argv.slice(2);
@@ -237,14 +249,14 @@ async function main() {
   const dark = opt.dark && { key: opt.dark.slice(0, cut), value: opt.dark.slice(cut + 1), origins: urls.map((u) => { try { return new URL(u).origin; } catch { return ""; } }) };
   for (const u of [...urls, ...(opt.login ? [opt.login] : [])]) {
     let host; try { host = new URL(u).hostname; } catch { console.error(`Not a full address: ${u === opt.login ? "the --login link" : u}`); process.exit(2); }
-    const local = /^(localhost|127\.0\.0\.1|\[::1\]|10\..*|192\.168\..*|.*\.(localhost|test|local))$/.test(host);
-    if (!local && !opt["allow-host"].includes(host)) { console.error(`${host} is not a local address. If it is a test site you own, add --allow-host ${host}. Never use production.`); process.exit(2); }
+    if (!isLocalHost(host) && !opt["allow-host"].includes(host)) { console.error(`${host} is not a local address. If it is a test site you own, add --allow-host ${host}. Never use production.`); process.exit(2); }
   }
   const browser = await openBrowser({ from: opt.from, readsOnly: opt["reads-only"] });
   console.log(usesTestData() ? "Data: test data, so requests are sent for real." : "Data: LIVE (or not stated in CLAUDE.md). Every request that could save is faked, not sent.");
   let login = null;
   if (opt.login) { login = await signIn(browser, opt.login); console.log("Signed in with the link (opened for real)."); }
   fs.mkdirSync("reports/screens", { recursive: true });
+  if (!fs.existsSync("reports/screens/.gitignore")) fs.writeFileSync("reports/screens/.gitignore", "*\n"); // keep screenshots out of git
   let problems = 0, opened = 0;
   for (const url of urls) {
     const found = new Map(); // problem -> where it was seen
